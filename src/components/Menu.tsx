@@ -6,7 +6,8 @@ import { Plus, Minus, ShoppingBag, X, Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { DEFAULT_LOGO } from '../constants';
-import { getTodayInSouthCarolina, getDayOfWeekFromDateString, formatDateInSC, formatTimeInSC } from '../lib/dateTime';
+import { getTodayInSouthCarolina, getDayOfWeekFromDateString, formatDateInSC, formatTimeInSC, formatISOToMMDDYYYY } from '../lib/dateTime';
+import USDateInput from './USDateInput';
 
 const translations = {
   pt: {
@@ -41,7 +42,7 @@ const translations = {
     whatsappDate: 'Data',
     whatsappAt: 'às',
     pickupDate: 'Data da Sessão',
-    pickupDatePlaceholder: 'DD/MM/AAAA',
+    pickupDatePlaceholder: 'MM/DD/AAAA',
     appointmentTime: 'Horário',
     consultMessage: 'Existem itens com valores a consultar. Aguarde confirmação.',
     readMore: 'Saiba mais',
@@ -437,8 +438,8 @@ export default function Menu({ settings }: { settings: Settings }) {
       await addDoc(collection(db, 'pedidos'), orderData);
       
       const now = new Date();
-      const timeStr = now.toLocaleTimeString(currentLang === 'en' ? 'en-US' : 'pt-BR', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' });
-      const dateStr = now.toLocaleDateString(currentLang === 'en' ? 'en-US' : 'pt-BR', { timeZone: 'America/New_York' });
+      const timeStr = now.toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' });
+      const dateStr = now.toLocaleDateString('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
 
       let message = `*${t.whatsappOrder} - ${settings.brandName || settings.slug}*\n`;
       message += `*${t.whatsappDate}:* ${dateStr} ${t.whatsappAt} ${timeStr}\n\n`;
@@ -450,7 +451,7 @@ export default function Menu({ settings }: { settings: Settings }) {
       if (formData.instagram) message += `*Instagram:* @${formData.instagram}\n`;
       message += `*${t.email}:* ${formData.email}\n`;
       message += `*${t.birthday}:* ${formData.aniversario}\n`;
-      message += `*${t.pickupDate}:* ${formData.appointmentDate}\n`;
+      message += `*${t.pickupDate}:* ${formatISOToMMDDYYYY(formData.appointmentDate)}\n`;
       message += `*${t.appointmentTime}:* ${formData.appointmentTime}\n`;
       message += `*${t.observation}:* ${formData.observacao || '-'}\n\n`;
 
@@ -1044,14 +1045,14 @@ export default function Menu({ settings }: { settings: Settings }) {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div className="space-y-1">
                           <label className="text-xs font-bold uppercase text-black">{t.pickupDate}</label>
-                          <input 
+                          <USDateInput
                             required
-                            type="date" 
-                            min={getTodayInSouthCarolina()}
-                            className="w-full p-3 rounded-xl border border-gray-300 focus:ring-2 outline-none text-black"
-                            style={{ '--tw-ring-color': settings.primaryColor } as any}
+                            minDate={getTodayInSouthCarolina()}
+                            placeholder={t.pickupDatePlaceholder}
+                            accentColor={settings.primaryColor}
+                            lang={currentLang}
                             value={formData.appointmentDate}
-                            onChange={e => setFormData({...formData, appointmentDate: e.target.value})}
+                            onChange={iso => setFormData({...formData, appointmentDate: iso})}
                           />
                         </div>
                         <div className="space-y-1">

@@ -17,7 +17,17 @@ import { QRCodeSVG } from 'qrcode.react';
 import { cn } from '../lib/utils';
 import { toast } from 'sonner';
 import { DEFAULT_LOGO } from '../constants';
-import { formatDateTimeInSC, formatDateInSC } from '../lib/dateTime';
+import {
+  formatDateTimeInSC,
+  formatDateInSC,
+  getTodayInSouthCarolina,
+  getNowInSouthCarolina,
+  formatTimestampToISOInSC,
+  parseAnyDateToISO,
+  formatISOToMMDDYYYY,
+  formatISOToMMDD
+} from '../lib/dateTime';
+import USDateInput from './USDateInput';
 
 export default function Admin({ settings, setSettings, setIsAdmin }: { 
   settings: Settings, 
@@ -70,7 +80,7 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
   const [endDate, setEndDate] = useState('');
   const [showBirthdaysOnly, setShowBirthdaysOnly] = useState(false);
   const [showBatchSummary, setShowBatchSummary] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('pending');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'confirmed' | 'completed'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'paid'>('all');
   const [isEditingOrder, setIsEditingOrder] = useState<Order | null>(null);
   const [isEditingCustomer, setIsEditingCustomer] = useState<any | null>(null);
@@ -81,7 +91,8 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
   const [isAttendingOrder, setIsAttendingOrder] = useState<Order | null>(null);
   const [attendingStep, setAttendingStep] = useState(1);
   const [showGiftVoucher, setShowGiftVoucher] = useState(false);
-  const [calendarReferenceDate, setCalendarReferenceDate] = useState<Date>(() => new Date());
+  const [calendarView, setCalendarView] = useState<'week' | 'month'>('week');
+  const [calendarReferenceDate, setCalendarReferenceDate] = useState<Date>(() => getNowInSouthCarolina());
   const [calendarSearch, setCalendarSearch] = useState<string>('');
   const [selectedCalendarOrder, setSelectedCalendarOrder] = useState<Order | null>(null);
   const [confirmModal, setConfirmModal] = useState<{
@@ -146,49 +157,22 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
   }, [orders]);
 
   const getOrderDateKey = (order: Order): string | null => {
-    const raw = order.appointmentDate || order.pickupDate;
-    if (raw) {
-      const iso = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-      if (iso) {
-        const y = iso[1];
-        const m = iso[2].padStart(2, '0');
-        const d = iso[3].padStart(2, '0');
-        return `${y}-${m}-${d}`;
-      }
-      const slash = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-      if (slash) {
-        let p1 = parseInt(slash[1]);
-        let p2 = parseInt(slash[2]);
-        let y = slash[3];
-        let m = p1;
-        let d = p2;
-        if (p1 > 12) {
-          d = p1;
-          m = p2;
-        } else if (order.orderLanguage === 'en' || settings.language === 'en') {
-          m = p1;
-          d = p2;
-        }
-        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      }
-    }
-    if (order.createdAt) {
-      let dt: Date | null = null;
-      if (typeof order.createdAt.toDate === 'function') {
-        dt = order.createdAt.toDate();
-      } else if (order.createdAt instanceof Date) {
-        dt = order.createdAt;
-      } else if (typeof order.createdAt === 'string') {
-        dt = new Date(order.createdAt);
-      }
-      if (dt && !isNaN(dt.getTime())) {
-        const y = dt.getFullYear();
-        const m = String(dt.getMonth() + 1).padStart(2, '0');
-        const d = String(dt.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-      }
-    }
-    return null;
+    const parsed = parseAnyDateToISO(order.appointmentDate || order.pickupDate);
+    if (parsed) return parsed;
+    const createdIso = formatTimestampToISOInSC(order.createdAt);
+    return createdIso || null;
+  };
+
+  const parseAppointmentTimeMinutes = (timeStr?: string): number => {
+    if (!timeStr) return 9999;
+    const match = timeStr.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+    if (!match) return 9999;
+    let h = parseInt(match[1], 10);
+    const m = parseInt(match[2] || '0', 10);
+    const period = match[3]?.toUpperCase();
+    if (period === 'PM' && h < 12) h += 12;
+    if (period === 'AM' && h === 12) h = 0;
+    return h * 60 + m;
   };
 
   const handleResendWhatsApp = (order: Order) => {
@@ -200,7 +184,8 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
     };
     const t = localizedMsgs[lang as keyof typeof localizedMsgs] || localizedMsgs.pt;
 
-    let m = `*${t.hello} ${order.customerName}*, ${t.summary} *${order.appointmentDate || order.pickupDate}* às *${order.appointmentTime || ''}*.\n\n`;
+    const displayDate = formatISOToMMDDYYYY(order.appointmentDate || order.pickupDate);
+    let m = `*${t.hello} ${order.customerName}*, ${t.summary} *${displayDate}* às *${order.appointmentTime || ''}*.\n\n`;
     m += `*${t.items}*\n`;
     (order.items || []).forEach(item => {
       m += `- ${item.title} (${currencySymbol} ${item.price.toFixed(2)})\n`;
@@ -223,53 +208,122 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
     const dayOfWeek = ref.getDay(); // 0 is Sunday, 6 is Saturday
     const sunday = new Date(ref);
     sunday.setDate(ref.getDate() - dayOfWeek);
-    sunday.setHours(0, 0, 0, 0);
+    sunday.setHours(12, 0, 0, 0);
 
     const days: { date: Date; dateStr: string; dayName: string; formattedDate: string; isToday: boolean }[] = [];
     const dayNames = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const todayISO = getTodayInSouthCarolina();
 
     for (let i = 0; i < 7; i++) {
       const d = new Date(sunday);
       d.setDate(sunday.getDate() + i);
-      const isToday = d.getFullYear() === today.getFullYear() && 
-                      d.getMonth() === today.getMonth() && 
-                      d.getDate() === today.getDate();
       
       const dd = String(d.getDate()).padStart(2, '0');
       const mm = String(d.getMonth() + 1).padStart(2, '0');
       const yyyy = d.getFullYear();
+      const dateStr = `${yyyy}-${mm}-${dd}`;
 
       days.push({
         date: d,
-        dateStr: `${yyyy}-${mm}-${dd}`,
+        dateStr,
         dayName: dayNames[i],
-        formattedDate: `${dd}/${mm}`,
-        isToday
+        formattedDate: `${mm}/${dd}`,
+        isToday: dateStr === todayISO
       });
     }
     return days;
   }, [calendarReferenceDate]);
 
-  const weekRangeTitle = useMemo(() => {
-    if (currentWeekDays.length < 7) return '';
-    const start = currentWeekDays[0].date;
-    const end = currentWeekDays[6].date;
-    const monthsPt = [
-      'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-      'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
-    ];
-    if (start.getMonth() === end.getMonth()) {
-      return `Semana de ${start.getDate()} a ${end.getDate()} de ${monthsPt[end.getMonth()]} de ${end.getFullYear()}`;
-    } else {
-      return `Semana de ${start.getDate()} de ${monthsPt[start.getMonth()]} a ${end.getDate()} de ${monthsPt[end.getMonth()]} de ${end.getFullYear()}`;
+  const currentMonthDays = useMemo(() => {
+    const year = calendarReferenceDate.getFullYear();
+    const month = calendarReferenceDate.getMonth();
+    const firstDay = new Date(year, month, 1, 12, 0, 0);
+    const lastDay = new Date(year, month + 1, 0, 12, 0, 0);
+    const startOffset = firstDay.getDay(); // 0..6
+    const totalDays = lastDay.getDate();
+    const todayISO = getTodayInSouthCarolina();
+
+    const cells: {
+      dateStr: string;
+      dayNum: number;
+      formattedDate: string;
+      isCurrentMonth: boolean;
+      isToday: boolean;
+    }[] = [];
+
+    // Leading empty/prev-month padding days
+    for (let i = startOffset - 1; i >= 0; i--) {
+      const d = new Date(year, month, -i, 12, 0, 0);
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const yyyy = d.getFullYear();
+      const dateStr = `${yyyy}-${mm}-${dd}`;
+      cells.push({
+        dateStr,
+        dayNum: d.getDate(),
+        formattedDate: `${mm}/${dd}`,
+        isCurrentMonth: false,
+        isToday: dateStr === todayISO
+      });
     }
-  }, [currentWeekDays]);
+
+    // Current month days
+    for (let dayNum = 1; dayNum <= totalDays; dayNum++) {
+      const mm = String(month + 1).padStart(2, '0');
+      const dd = String(dayNum).padStart(2, '0');
+      const dateStr = `${year}-${mm}-${dd}`;
+      cells.push({
+        dateStr,
+        dayNum,
+        formattedDate: `${mm}/${dd}`,
+        isCurrentMonth: true,
+        isToday: dateStr === todayISO
+      });
+    }
+
+    // Trailing padding to complete the last week row
+    while (cells.length % 7 !== 0) {
+      const extraIdx = cells.length - (startOffset + totalDays) + 1;
+      const d = new Date(year, month + 1, extraIdx, 12, 0, 0);
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const yyyy = d.getFullYear();
+      const dateStr = `${yyyy}-${mm}-${dd}`;
+      cells.push({
+        dateStr,
+        dayNum: d.getDate(),
+        formattedDate: `${mm}/${dd}`,
+        isCurrentMonth: false,
+        isToday: dateStr === todayISO
+      });
+    }
+
+    return cells;
+  }, [calendarReferenceDate]);
+
+  const weekRangeTitle = useMemo(() => {
+    if (calendarView === 'month') {
+      const monthsPt = [
+        'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+        'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+      ];
+      return `${monthsPt[calendarReferenceDate.getMonth()]} de ${calendarReferenceDate.getFullYear()} (MM/DD/AAAA)`;
+    }
+    if (currentWeekDays.length < 7) return '';
+    const startISO = currentWeekDays[0].dateStr;
+    const endISO = currentWeekDays[6].dateStr;
+    return `Semana de ${formatISOToMMDDYYYY(startISO)} a ${formatISOToMMDDYYYY(endISO)}`;
+  }, [currentWeekDays, calendarView, calendarReferenceDate]);
 
   const ordersByDayKey = useMemo(() => {
     const map = new Map<string, Order[]>();
     orders.forEach(order => {
+      if (statusFilter !== 'all' && order.status !== statusFilter) return;
+      const matchesPayment = paymentFilter === 'all' || 
+        order.paymentStatus === paymentFilter || 
+        (paymentFilter === 'pending' && (order.pendingAmount || 0) > 0);
+      if (!matchesPayment) return;
+
       if (calendarSearch.trim()) {
         const q = calendarSearch.toLowerCase();
         const nameMatch = (order.customerName || '').toLowerCase().includes(q);
@@ -284,17 +338,28 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
         map.set(key, list);
       }
     });
-    return map;
-  }, [orders, calendarSearch, settings.language]);
-
-  const totalOrdersInWeek = useMemo(() => {
-    let count = 0;
-    currentWeekDays.forEach(d => {
-      const list = ordersByDayKey.get(d.dateStr) || [];
-      count += list.length;
+    map.forEach((list, key) => {
+      list.sort((a, b) => parseAppointmentTimeMinutes(a.appointmentTime) - parseAppointmentTimeMinutes(b.appointmentTime));
+      map.set(key, list);
     });
+    return map;
+  }, [orders, calendarSearch, statusFilter, paymentFilter]);
+
+  const totalOrdersInPeriod = useMemo(() => {
+    let count = 0;
+    if (calendarView === 'month') {
+      currentMonthDays.forEach(d => {
+        if (d.isCurrentMonth) {
+          count += (ordersByDayKey.get(d.dateStr) || []).length;
+        }
+      });
+    } else {
+      currentWeekDays.forEach(d => {
+        count += (ordersByDayKey.get(d.dateStr) || []).length;
+      });
+    }
     return count;
-  }, [currentWeekDays, ordersByDayKey]);
+  }, [currentWeekDays, currentMonthDays, calendarView, ordersByDayKey]);
 
   const slugify = (text: string) => {
     return text
@@ -356,8 +421,17 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
       setCategories(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Category)));
     });
 
-    const unsubOrders = onSnapshot(query(collection(db, 'pedidos'), orderBy('createdAt', 'desc')), (snapshot) => {
-      setOrders(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Order)));
+    const unsubOrders = onSnapshot(collection(db, 'pedidos'), (snapshot) => {
+      const fetched = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Order));
+      fetched.sort((a, b) => {
+        const timeA = a.createdAt?.toDate ? a.createdAt.toDate().getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+        const timeB = b.createdAt?.toDate ? b.createdAt.toDate().getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+        if (timeA !== timeB) return timeB - timeA;
+        const isoA = parseAnyDateToISO(a.appointmentDate || a.pickupDate);
+        const isoB = parseAnyDateToISO(b.appointmentDate || b.pickupDate);
+        return isoB.localeCompare(isoA);
+      });
+      setOrders(fetched);
     });
 
     const unsubSides = onSnapshot(collection(db, 'acompanhamentos'), (snapshot) => {
@@ -738,7 +812,8 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
         };
         const t = localizedMsgs[lang as keyof typeof localizedMsgs] || localizedMsgs.pt;
 
-        let msg = `Olá *${order.customerName}*, ${t.update} *${order.appointmentDate}* às *${order.appointmentTime}*.\n\n`;
+        const formattedDate = formatISOToMMDDYYYY(order.appointmentDate || order.pickupDate);
+        let msg = `Olá *${order.customerName}*, ${t.update} *${formattedDate}* às *${order.appointmentTime || ''}*.\n\n`;
         msg += `*${t.items}*\n`;
         (order.items || []).forEach((item: any) => {
           msg += `- ${item.title} (${currencySymbol} ${item.price.toFixed(2)})\n`;
@@ -777,7 +852,7 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
   const printOrder = (order: Order) => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    const dateStr = order.createdAt ? formatDateTimeInSC(order.createdAt, 'en-US') : (order.appointmentDate || 'N/A');
+    const dateStr = order.createdAt ? formatDateTimeInSC(order.createdAt, 'en-US') : (formatISOToMMDDYYYY(order.appointmentDate || order.pickupDate) || 'N/A');
     let itemsHtml = order.items.map(item => `
       <div style="display: flex; justify-content: space-between; border-bottom: 1px dashed #ccc; padding: 4px 0;">
         <span>${item.quantity}x ${item.title}</span>
@@ -821,17 +896,15 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
     if (!birthdayStr) return false;
     const parts = birthdayStr.split('/');
     if (parts.length < 2) return false;
-    const lang = orderLanguage || settings.language;
-    let day, month;
-    if (lang === 'en') {
-      month = parseInt(parts[0]) - 1; day = parseInt(parts[1]);
-      if (month > 11) { day = parseInt(parts[0]); month = parseInt(parts[1]) - 1; }
-    } else {
-      day = parseInt(parts[0]); month = parseInt(parts[1]) - 1;
-      if (month > 11) { month = parseInt(parts[0]) - 1; day = parseInt(parts[1]); }
+    let month = parseInt(parts[0], 10) - 1;
+    let day = parseInt(parts[1], 10);
+    if (month > 11) {
+      day = parseInt(parts[0], 10);
+      month = parseInt(parts[1], 10) - 1;
     }
     if (isNaN(day) || isNaN(month) || month < 0 || month > 11) return false;
-    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const today = getNowInSouthCarolina();
+    today.setHours(0, 0, 0, 0);
     const bdayThisYear = new Date(today.getFullYear(), month, day);
     const diffDays = Math.ceil((bdayThisYear.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
     if (diffDays >= 0 && diffDays <= 7) return true;
@@ -841,30 +914,27 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
   };
 
   const filteredOrders = orders.filter(order => {
-    const matchesSearch = order.customerName.toLowerCase().includes(orderSearch.toLowerCase());
+    const searchQuery = (calendarSearch || orderSearch).trim().toLowerCase();
+    const matchesSearch = !searchQuery ||
+      (order.customerName || '').toLowerCase().includes(searchQuery) ||
+      (order.phone || '').includes(searchQuery) ||
+      (order.items || []).some(it => it.title.toLowerCase().includes(searchQuery));
     const matchesStatus = statusFilter === 'all' || order.status === statusFilter;
     const matchesPayment = paymentFilter === 'all' || 
       order.paymentStatus === paymentFilter || 
       (paymentFilter === 'pending' && (order.pendingAmount || 0) > 0);
-    const parseDateString = (str: string, lang: string) => {
-      if (!str || !str.includes('/')) return null;
-      const parts = str.split('/');
-      if (parts.length !== 3) return null;
-      let d, m, y;
-      if (lang === 'en') { m = parseInt(parts[0]); d = parseInt(parts[1]); y = parseInt(parts[2]); }
-      else { d = parseInt(parts[0]); m = parseInt(parts[1]); y = parseInt(parts[2]); }
-      if (!d || !m || !y || m > 12) return null;
-      const date = new Date(y, m - 1, d); date.setHours(0, 0, 0, 0);
-      return date;
-    };
+
     let matchesDate = true;
     if (startDate || endDate) {
-      let orderDate = order.pickupDate ? parseDateString(order.pickupDate, order.orderLanguage || settings.language || 'pt') : null;
-      if (!orderDate && order.createdAt?.toDate) { orderDate = order.createdAt.toDate(); orderDate.setHours(0, 0, 0, 0); }
-      if (orderDate) {
-        if (startDate) { const start = parseDateString(startDate, settings.language || 'pt'); if (start && orderDate < start) matchesDate = false; }
-        if (endDate) { const end = parseDateString(endDate, settings.language || 'pt'); if (end && orderDate > end) matchesDate = false; }
-      } else matchesDate = false;
+      const orderISO = getOrderDateKey(order);
+      const startISO = parseAnyDateToISO(startDate);
+      const endISO = parseAnyDateToISO(endDate);
+      if (orderISO) {
+        if (startISO && orderISO < startISO) matchesDate = false;
+        if (endISO && orderISO > endISO) matchesDate = false;
+      } else {
+        matchesDate = false;
+      }
     }
     return matchesSearch && matchesDate && matchesStatus && matchesPayment;
   });
@@ -1831,21 +1901,38 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
           <div className="space-y-8">
             <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6">
               <h2 className="text-3xl font-serif font-bold">Agendamentos</h2>
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 w-full lg:w-auto">
+              <div className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center gap-3 w-full lg:w-auto">
                 <div className="flex bg-white rounded-xl border p-1 w-full sm:w-auto overflow-x-auto">
-                  <button onClick={() => setStatusFilter('pending')} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer", statusFilter === 'pending' ? "bg-black !text-white" : "text-black hover:bg-gray-100")} style={{ color: statusFilter === 'pending' ? '#ffffff' : '#111827' }}>Pendentes</button>
-                  <button onClick={() => setStatusFilter('completed')} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer", statusFilter === 'completed' ? "bg-black !text-white" : "text-black hover:bg-gray-100")} style={{ color: statusFilter === 'completed' ? '#ffffff' : '#111827' }}>Finalizados</button>
                   <button onClick={() => setStatusFilter('all')} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer", statusFilter === 'all' ? "bg-black !text-white" : "text-black hover:bg-gray-100")} style={{ color: statusFilter === 'all' ? '#ffffff' : '#111827' }}>Todos</button>
+                  <button onClick={() => setStatusFilter('pending')} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer", statusFilter === 'pending' ? "bg-black !text-white" : "text-black hover:bg-gray-100")} style={{ color: statusFilter === 'pending' ? '#ffffff' : '#111827' }}>Pendentes</button>
+                  <button onClick={() => setStatusFilter('confirmed')} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer", statusFilter === 'confirmed' ? "bg-black !text-white" : "text-black hover:bg-gray-100")} style={{ color: statusFilter === 'confirmed' ? '#ffffff' : '#111827' }}>Confirmados</button>
+                  <button onClick={() => setStatusFilter('completed')} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer", statusFilter === 'completed' ? "bg-black !text-white" : "text-black hover:bg-gray-100")} style={{ color: statusFilter === 'completed' ? '#ffffff' : '#111827' }}>Finalizados</button>
                 </div>
                 <div className="flex bg-white rounded-xl border p-1 w-full sm:w-auto overflow-x-auto">
                   <button onClick={() => setPaymentFilter('pending')} className={cn("px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap cursor-pointer", paymentFilter === 'pending' ? "bg-yellow-500 !text-white" : "text-black hover:bg-gray-100")} style={{ color: paymentFilter === 'pending' ? '#ffffff' : '#111827' }}>Pagamento Pendente</button>
                   <button onClick={() => setPaymentFilter('paid')} className={cn("px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap cursor-pointer", paymentFilter === 'paid' ? "bg-green-600 !text-white" : "text-black hover:bg-gray-100")} style={{ color: paymentFilter === 'paid' ? '#ffffff' : '#111827' }}>Totalmente Pago</button>
                   <button onClick={() => setPaymentFilter('all')} className={cn("px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all whitespace-nowrap cursor-pointer", paymentFilter === 'all' ? "bg-gray-200 text-black" : "text-black hover:bg-gray-100")}>Todos</button>
                 </div>
-                <div className="flex gap-2 w-full sm:w-auto">
-                  <input type="text" placeholder="Início" className="flex-1 sm:flex-none p-2 rounded-xl border text-sm w-full sm:w-28" value={startDate} onChange={e => setStartDate(e.target.value)} />
-                  <input type="text" placeholder="Fim" className="flex-1 sm:flex-none p-2 rounded-xl border text-sm w-full sm:w-28" value={endDate} onChange={e => setEndDate(e.target.value)} />
-                  <button onClick={() => setShowBatchSummary(!showBatchSummary)} className={cn("px-4 py-2 rounded-xl font-bold text-sm whitespace-nowrap", showBatchSummary ? "bg-blue-600 text-white" : "bg-white border")}>Resumo</button>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto">
+                  <div className="w-36">
+                    <USDateInput
+                      compact
+                      placeholder="Início MM/DD/AAAA"
+                      value={startDate}
+                      onChange={iso => setStartDate(iso)}
+                      accentColor={settings.primaryColor}
+                    />
+                  </div>
+                  <div className="w-36">
+                    <USDateInput
+                      compact
+                      placeholder="Fim MM/DD/AAAA"
+                      value={endDate}
+                      onChange={iso => setEndDate(iso)}
+                      accentColor={settings.primaryColor}
+                    />
+                  </div>
+                  <button onClick={() => setShowBatchSummary(!showBatchSummary)} className={cn("px-4 py-2 rounded-xl font-bold text-sm whitespace-nowrap cursor-pointer", showBatchSummary ? "bg-blue-600 !text-white" : "bg-white border text-black")} style={{ color: showBatchSummary ? '#ffffff' : '#111827' }}>Resumo</button>
                 </div>
               </div>
             </div>
@@ -1862,7 +1949,7 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
               </div>
             ) : (
               <div className="space-y-6">
-                {/* Calendar of Appointments (Image 4) */}
+                {/* Calendar of Appointments */}
                 <div className="bg-white/95 backdrop-blur-md rounded-3xl p-5 sm:p-7 border border-black/15 shadow-xs space-y-5">
                   <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
                     <div className="flex items-center gap-3">
@@ -1874,40 +1961,73 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                           Cronograma de Agendamentos
                         </h3>
                         <p className="text-[10px] sm:text-[11px] font-bold tracking-wider uppercase text-neutral-400">
-                          Visualização dinâmica dos agendamentos
+                          Formato EUA (MM/DD/AAAA) • Carolina do Sul
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto">
-                      {/* View indicator */}
-                      <div className="hidden sm:flex bg-neutral-100 rounded-xl p-1 border border-neutral-200">
-                        <span className="px-3 py-1.5 rounded-lg bg-white text-black font-bold text-xs shadow-xs">
-                          Semana (7 Colunas)
-                        </span>
+                      {/* View Toggle: Semana vs Mês */}
+                      <div className="flex bg-neutral-100 rounded-xl p-1 border border-neutral-200">
+                        <button
+                          type="button"
+                          onClick={() => setCalendarView('week')}
+                          className={cn(
+                            "px-3 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer",
+                            calendarView === 'week' ? "bg-white text-black shadow-xs" : "text-neutral-500 hover:text-black"
+                          )}
+                        >
+                          Semana
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCalendarView('month')}
+                          className={cn(
+                            "px-3 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer",
+                            calendarView === 'month' ? "bg-white text-black shadow-xs" : "text-neutral-500 hover:text-black"
+                          )}
+                        >
+                          Mês
+                        </button>
                       </div>
 
                       {/* Navigation controls */}
                       <div className="flex items-center bg-neutral-100 rounded-xl p-1 border border-neutral-200">
                         <button 
                           type="button" 
-                          onClick={() => setCalendarReferenceDate(prev => { const n = new Date(prev); n.setDate(n.getDate() - 7); return n; })}
-                          title="Semana anterior"
+                          onClick={() => setCalendarReferenceDate(prev => {
+                            const n = new Date(prev);
+                            if (calendarView === 'month') {
+                              n.setMonth(n.getMonth() - 1);
+                            } else {
+                              n.setDate(n.getDate() - 7);
+                            }
+                            return n;
+                          })}
+                          title={calendarView === 'month' ? 'Mês anterior' : 'Semana anterior'}
                           className="p-1.5 rounded-lg hover:bg-white text-neutral-700 hover:text-black transition-colors cursor-pointer"
                         >
                           <ChevronLeft size={16} />
                         </button>
                         <button 
                           type="button" 
-                          onClick={() => setCalendarReferenceDate(new Date())}
+                          onClick={() => setCalendarReferenceDate(getNowInSouthCarolina())}
                           className="px-3 py-1 rounded-lg hover:bg-white text-neutral-800 font-bold text-xs transition-colors cursor-pointer"
                         >
                           Hoje
                         </button>
                         <button 
                           type="button" 
-                          onClick={() => setCalendarReferenceDate(prev => { const n = new Date(prev); n.setDate(n.getDate() + 7); return n; })}
-                          title="Próxima semana"
+                          onClick={() => setCalendarReferenceDate(prev => {
+                            const n = new Date(prev);
+                            if (calendarView === 'month') {
+                              n.setMonth(n.getMonth() + 1);
+                            } else {
+                              n.setDate(n.getDate() + 7);
+                            }
+                            return n;
+                          })}
+                          title={calendarView === 'month' ? 'Próximo mês' : 'Próxima semana'}
                           className="p-1.5 rounded-lg hover:bg-white text-neutral-700 hover:text-black transition-colors cursor-pointer"
                         >
                           <ChevronRight size={16} />
@@ -1933,101 +2053,182 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                     <span className="font-serif font-bold text-base sm:text-lg text-neutral-900">
                       {weekRangeTitle}
                     </span>
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                      <span className="w-2 h-2 rounded-full bg-blue-600"></span> 
-                      {totalOrdersInWeek} {totalOrdersInWeek === 1 ? 'AGENDAMENTO NO PERÍODO' : 'AGENDAMENTOS NO PERÍODO'}
-                    </span>
-                  </div>
-
-                  {/* 7 Columns Grid */}
-                  <div className="overflow-x-auto pb-2">
-                    <div className="grid grid-cols-7 gap-3 min-w-[980px]">
-                      {currentWeekDays.map(day => {
-                        const dayOrders = ordersByDayKey.get(day.dateStr) || [];
-                        return (
-                          <div key={day.dateStr} className="flex flex-col space-y-2">
-                            {/* Day Column Header */}
-                            <div className={cn(
-                              "flex flex-col items-center justify-center p-2.5 rounded-2xl border text-center transition-all",
-                              day.isToday ? "bg-blue-50/70 border-blue-200" : "bg-neutral-100/70 border-neutral-200/80"
-                            )}>
-                              <span className={cn("text-xs font-bold uppercase tracking-wider", day.isToday ? "text-blue-700" : "text-neutral-600")}>
-                                {day.dayName}
-                              </span>
-                              <div className="my-1">
-                                {day.isToday ? (
-                                  <span className="px-3 py-0.5 rounded-full bg-blue-600 text-white font-bold text-[11px] shadow-xs tracking-wide">
-                                    {day.formattedDate} HOJE
-                                  </span>
-                                ) : (
-                                  <span className="px-2.5 py-0.5 rounded-full bg-white text-neutral-800 font-bold text-[11px] border border-neutral-200">
-                                    {day.formattedDate}
-                                  </span>
-                                )}
-                              </div>
-                              <span className="text-[10px] text-neutral-400">
-                                {dayOrders.length} {dayOrders.length === 1 ? 'pedido' : 'pedidos'}
-                              </span>
-                            </div>
-
-                            {/* Column Content */}
-                            <div className="min-h-[280px] p-2 bg-neutral-50/60 rounded-2xl border border-neutral-200/80 flex flex-col gap-2">
-                              {dayOrders.length === 0 ? (
-                                <div className="flex-1 flex flex-col items-center justify-center text-neutral-300 py-10">
-                                  <Clock size={18} className="opacity-40 mb-1" />
-                                  <span className="text-[11px] opacity-70">Sem pedidos</span>
-                                </div>
-                              ) : (
-                                dayOrders.map(order => (
-                                  <div 
-                                    key={order.id}
-                                    onClick={() => setSelectedCalendarOrder(order)}
-                                    className="bg-white rounded-xl p-3 border border-black/15 shadow-xs hover:shadow-md hover:border-black/50 transition-all cursor-pointer space-y-2 text-left group"
-                                  >
-                                    <div className="flex items-center justify-between gap-1">
-                                      {order.status === 'completed' ? (
-                                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">✓ ATENDIDO</span>
-                                      ) : order.status === 'confirmed' ? (
-                                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white">✓ CONFIRMADO</span>
-                                      ) : (
-                                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-white">🕒 PENDENTE</span>
-                                      )}
-                                    </div>
-                                    <div className="flex items-center gap-1 text-[11px] font-bold text-neutral-700">
-                                      <Clock size={12} className="text-neutral-400 shrink-0" />
-                                      <span>{order.appointmentTime || 'Horário a definir'}</span>
-                                    </div>
-                                    <div>
-                                      <h5 className="font-bold text-xs text-neutral-900 uppercase truncate group-hover:text-black">
-                                        {order.customerName}
-                                      </h5>
-                                      <p className="text-[10px] text-neutral-500 line-clamp-2 mt-0.5 leading-tight">
-                                        {order.items?.map(it => `${it.quantity}x ${it.title}`).join(', ')}
-                                      </p>
-                                    </div>
-                                    <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-[11px]">
-                                      {order.paymentStatus === 'paid' ? (
-                                        <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                                          Pago
-                                        </span>
-                                      ) : (
-                                        <span className="text-[9px] font-bold text-red-700 bg-red-50 px-1.5 py-0.5 rounded border border-red-200">
-                                          Pendente
-                                        </span>
-                                      )}
-                                      <span className="font-bold text-xs text-neutral-900">
-                                        {currencySymbol} {order.total?.toFixed(2)}
-                                      </span>
-                                    </div>
-                                  </div>
-                                ))
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                        <span className="w-2 h-2 rounded-full bg-blue-600"></span> 
+                        {totalOrdersInPeriod} {totalOrdersInPeriod === 1 ? 'AGENDAMENTO NO PERÍODO' : 'AGENDAMENTOS NO PERÍODO'}
+                      </span>
+                      <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-neutral-100 text-neutral-700 border border-neutral-200">
+                        Total geral: {orders.length}
+                      </span>
                     </div>
                   </div>
+
+                  {calendarView === 'week' ? (
+                    /* 7 Columns Week Grid */
+                    <div className="overflow-x-auto pb-2">
+                      <div className="grid grid-cols-7 gap-3 min-w-[980px]">
+                        {currentWeekDays.map(day => {
+                          const dayOrders = ordersByDayKey.get(day.dateStr) || [];
+                          return (
+                            <div key={day.dateStr} className="flex flex-col space-y-2">
+                              {/* Day Column Header */}
+                              <div className={cn(
+                                "flex flex-col items-center justify-center p-2.5 rounded-2xl border text-center transition-all",
+                                day.isToday ? "bg-blue-50/70 border-blue-200" : "bg-neutral-100/70 border-neutral-200/80"
+                              )}>
+                                <span className={cn("text-xs font-bold uppercase tracking-wider", day.isToday ? "text-blue-700" : "text-neutral-600")}>
+                                  {day.dayName}
+                                </span>
+                                <div className="my-1">
+                                  {day.isToday ? (
+                                    <span className="px-3 py-0.5 rounded-full bg-blue-600 text-white font-bold text-[11px] shadow-xs tracking-wide">
+                                      {day.formattedDate} HOJE
+                                    </span>
+                                  ) : (
+                                    <span className="px-2.5 py-0.5 rounded-full bg-white text-neutral-800 font-bold text-[11px] border border-neutral-200">
+                                      {day.formattedDate}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] text-neutral-400">
+                                  {dayOrders.length} {dayOrders.length === 1 ? 'pedido' : 'pedidos'}
+                                </span>
+                              </div>
+
+                              {/* Column Content */}
+                              <div className="min-h-[280px] p-2 bg-neutral-50/60 rounded-2xl border border-neutral-200/80 flex flex-col gap-2">
+                                {dayOrders.length === 0 ? (
+                                  <div className="flex-1 flex flex-col items-center justify-center text-neutral-300 py-10">
+                                    <Clock size={18} className="opacity-40 mb-1" />
+                                    <span className="text-[11px] opacity-70">Sem pedidos</span>
+                                  </div>
+                                ) : (
+                                  dayOrders.map(order => (
+                                    <div 
+                                      key={order.id}
+                                      onClick={() => setSelectedCalendarOrder(order)}
+                                      className="bg-white rounded-xl p-3 border border-black/15 shadow-xs hover:shadow-md hover:border-black/50 transition-all cursor-pointer space-y-2 text-left group"
+                                    >
+                                      <div className="flex items-center justify-between gap-1">
+                                        {order.status === 'completed' ? (
+                                          <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">✓ ATENDIDO</span>
+                                        ) : order.status === 'confirmed' ? (
+                                          <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white">✓ CONFIRMADO</span>
+                                        ) : order.status === 'cancelled' ? (
+                                          <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-red-600 text-white">✕ CANCELADO</span>
+                                        ) : (
+                                          <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-white">🕒 PENDENTE</span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-1 text-[11px] font-bold text-neutral-700">
+                                        <Clock size={12} className="text-neutral-400 shrink-0" />
+                                        <span>{order.appointmentTime || 'Horário a definir'}</span>
+                                      </div>
+                                      <div>
+                                        <h5 className="font-bold text-xs text-neutral-900 uppercase truncate group-hover:text-black">
+                                          {order.customerName}
+                                        </h5>
+                                        <p className="text-[10px] text-neutral-500 line-clamp-2 mt-0.5 leading-tight">
+                                          {order.items?.map(it => `${it.quantity}x ${it.title}`).join(', ')}
+                                        </p>
+                                      </div>
+                                      <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-[11px]">
+                                        {order.paymentStatus === 'paid' ? (
+                                          <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                                            Pago
+                                          </span>
+                                        ) : (
+                                          <span className="text-[9px] font-bold text-red-700 bg-red-50 px-1.5 py-0.5 rounded border border-red-200">
+                                            Pendente
+                                          </span>
+                                        )}
+                                        <span className="font-bold text-xs text-neutral-900">
+                                          {currencySymbol} {order.total?.toFixed(2)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    /* Full Month Grid (MM/DD) */
+                    <div className="overflow-x-auto pb-2">
+                      <div className="min-w-[840px] space-y-2">
+                        <div className="grid grid-cols-7 gap-2">
+                          {['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'].map(d => (
+                            <div key={d} className="text-center text-xs font-bold text-neutral-500 py-1.5 bg-neutral-100 rounded-xl border border-neutral-200/80">
+                              {d}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-7 gap-2">
+                          {currentMonthDays.map(cell => {
+                            const dayOrders = ordersByDayKey.get(cell.dateStr) || [];
+                            return (
+                              <div
+                                key={cell.dateStr}
+                                className={cn(
+                                  "min-h-[120px] p-2 rounded-2xl border flex flex-col gap-1.5 transition-all",
+                                  cell.isToday
+                                    ? "bg-blue-50/70 border-blue-300"
+                                    : cell.isCurrentMonth
+                                    ? "bg-white border-neutral-200"
+                                    : "bg-neutral-100/50 border-neutral-200/50 opacity-50"
+                                )}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span
+                                    className={cn(
+                                      "text-[11px] font-bold px-2 py-0.5 rounded-full",
+                                      cell.isToday
+                                        ? "bg-blue-600 text-white"
+                                        : "bg-neutral-100 text-neutral-800"
+                                    )}
+                                  >
+                                    {cell.formattedDate}{cell.isToday ? ' HOJE' : ''}
+                                  </span>
+                                  {dayOrders.length > 0 && (
+                                    <span className="text-[10px] font-bold text-neutral-400">
+                                      {dayOrders.length}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-col gap-1 overflow-y-auto max-h-[140px]">
+                                  {dayOrders.map(order => (
+                                    <button
+                                      key={order.id}
+                                      type="button"
+                                      onClick={() => setSelectedCalendarOrder(order)}
+                                      className={cn(
+                                        "w-full text-left p-1.5 rounded-lg border text-[10px] font-bold transition-all cursor-pointer hover:shadow-xs truncate",
+                                        order.status === 'completed'
+                                          ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                                          : order.status === 'confirmed'
+                                          ? "bg-blue-50 border-blue-200 text-blue-900"
+                                          : order.status === 'cancelled'
+                                          ? "bg-red-50 border-red-200 text-red-900"
+                                          : "bg-amber-50 border-amber-200 text-amber-900"
+                                      )}
+                                      title={`${order.appointmentTime || ''} - ${order.customerName}`}
+                                    >
+                                      <span className="opacity-70">{order.appointmentTime || ''}</span> {order.customerName}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* List of individual appointments with discreet border */}
@@ -2040,14 +2241,23 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
 
                   {filteredOrders.map(order => (
                     <div key={order.id} className="bg-white/95 backdrop-blur-md p-6 rounded-2xl space-y-4 border border-black/15 shadow-xs hover:border-black/30 transition-all">
-                      <div className="flex justify-between items-start">
+                      <div className="flex justify-between items-start gap-4">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <h3 className="text-xl font-bold text-neutral-900">{order.customerName}</h3>
+                            {order.status === 'completed' ? (
+                              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-600 text-white">✓ ATENDIDO</span>
+                            ) : order.status === 'confirmed' ? (
+                              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-blue-600 text-white">✓ CONFIRMADO</span>
+                            ) : order.status === 'cancelled' ? (
+                              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-red-600 text-white">✕ CANCELADO</span>
+                            ) : (
+                              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500 text-white">🕒 PENDENTE</span>
+                            )}
                             {isBirthdayThisWeek(order.birthday, order.orderLanguage) && <span className="bg-pink-100 text-pink-600 text-[10px] px-2 py-0.5 rounded-full font-bold">Aniversariante!</span>}
                           </div>
                           <p className="text-sm opacity-60 text-neutral-700">{order.phone}</p>
-                          <p className="text-xs font-bold opacity-75 text-neutral-800">{order.appointmentDate || order.pickupDate || 'N/A'} {order.appointmentTime || ''}</p>
+                          <p className="text-xs font-bold opacity-75 text-neutral-800">{formatISOToMMDDYYYY(order.appointmentDate || order.pickupDate) || 'N/A'} {order.appointmentTime || ''}</p>
                           {order.createdAt && (
                             <p className="text-[10px] opacity-50 mt-0.5 text-neutral-500">Criado em: {formatDateTimeInSC(order.createdAt)} (SC)</p>
                           )}
@@ -2082,7 +2292,7 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                               <div className="font-bold text-xl text-black">Total: {currencySymbol} {order.total.toFixed(2)}</div>
                               {order.paymentStatus === 'pending' && (
                                 <div className="p-2 bg-yellow-100 text-yellow-800 rounded-lg text-[10px] font-bold">
-                                  PENDENTE: {currencySymbol} {order.pendingAmount?.toFixed(2)} PARA {order.pendingDate}
+                                  PENDENTE: {currencySymbol} {order.pendingAmount?.toFixed(2)} PARA {formatISOToMMDDYYYY(order.pendingDate)}
                                 </div>
                               )}
                               <div className="flex gap-2">
@@ -2151,7 +2361,7 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                   <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">Data e Horário</span>
                   <div className="text-sm font-bold text-neutral-900 mt-0.5 flex items-center gap-1.5">
                     <Calendar size={14} className="text-neutral-500 shrink-0" />
-                    {selectedCalendarOrder.appointmentDate || selectedCalendarOrder.pickupDate || 'Data a definir'}
+                    {formatISOToMMDDYYYY(selectedCalendarOrder.appointmentDate || selectedCalendarOrder.pickupDate) || 'Data a definir'}
                     {selectedCalendarOrder.appointmentTime && ` às ${selectedCalendarOrder.appointmentTime}`}
                   </div>
                   {selectedCalendarOrder.createdAt && (
@@ -2220,7 +2430,7 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                   {selectedCalendarOrder.paymentStatus === 'pending' && selectedCalendarOrder.pendingAmount && (
                     <div className="p-2.5 bg-amber-50 text-amber-800 rounded-xl text-xs font-bold border border-amber-200 flex justify-between">
                       <span>Valor Pendente:</span>
-                      <span>{currencySymbol} {selectedCalendarOrder.pendingAmount?.toFixed(2)} {selectedCalendarOrder.pendingDate ? `(Para ${selectedCalendarOrder.pendingDate})` : ''}</span>
+                      <span>{currencySymbol} {selectedCalendarOrder.pendingAmount?.toFixed(2)} {selectedCalendarOrder.pendingDate ? `(Para ${formatISOToMMDDYYYY(selectedCalendarOrder.pendingDate)})` : ''}</span>
                     </div>
                   )}
                 </div>
@@ -2368,7 +2578,7 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                         <div key={idx} className="p-4 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-2 text-black">
                           <div className="flex justify-between items-start">
                             <div className="text-xs font-bold opacity-60 uppercase text-black">
-                              {order.appointmentDate || order.pickupDate} {order.appointmentTime}
+                              {formatISOToMMDDYYYY(order.appointmentDate || order.pickupDate)} {order.appointmentTime}
                             </div>
                             <div className={cn(
                               "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
@@ -2437,8 +2647,13 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                   <input type="text" className="w-full p-3 rounded-xl border" value={editOrderForm.phone} onChange={e => setEditOrderForm({...editOrderForm, phone: e.target.value})} />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase opacity-40">Data</label>
-                  <input type="date" className="w-full p-3 rounded-xl border" value={editOrderForm.appointmentDate || editOrderForm.pickupDate} onChange={e => setEditOrderForm({...editOrderForm, appointmentDate: e.target.value, pickupDate: e.target.value})} />
+                  <label className="text-[10px] font-bold uppercase opacity-40">Data (MM/DD/AAAA)</label>
+                  <USDateInput
+                    value={editOrderForm.appointmentDate || editOrderForm.pickupDate || ''}
+                    onChange={iso => setEditOrderForm({...editOrderForm, appointmentDate: iso, pickupDate: iso})}
+                    accentColor={settings.primaryColor}
+                    placeholder="MM/DD/AAAA"
+                  />
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] font-bold uppercase opacity-40">Horário</label>
@@ -2504,8 +2719,13 @@ export default function Admin({ settings, setSettings, setIsAdmin }: {
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase opacity-40">Data do Pagamento Pendente</label>
-                      <input type="date" className="w-full p-3 rounded-xl border" value={editOrderForm.pendingDate || ''} onChange={e => setEditOrderForm({...editOrderForm, pendingDate: e.target.value})} />
+                      <label className="text-[10px] font-bold uppercase opacity-40">Data do Pagamento Pendente (MM/DD/AAAA)</label>
+                      <USDateInput
+                        value={editOrderForm.pendingDate || ''}
+                        onChange={iso => setEditOrderForm({...editOrderForm, pendingDate: iso})}
+                        accentColor={settings.primaryColor}
+                        placeholder="MM/DD/AAAA"
+                      />
                     </div>
                   </>
                 )}
